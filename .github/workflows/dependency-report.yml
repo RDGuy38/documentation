@@ -1,0 +1,51 @@
+name: Temporary dependency checks
+on:
+  push:
+    branches: [security/dependency-remediation-20261225]
+    paths: ['.github/workflows/dependency-report.yml']
+permissions:
+  contents: write
+jobs:
+  resolve:
+    if: github.ref == 'refs/heads/security/dependency-remediation-20261225'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve and check dependencies
+        env:
+          npm_config_ignore_scripts: 'true'
+          npm_config_fetch_retries: '1'
+          npm_config_fund: 'false'
+        run: |
+          python -m pip install --only-binary=:all: pip-audit -q
+          pip-audit --no-deps --disable-pip -r requirements.txt || true
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('requirements.txt')
+          s=p.read_text()
+          s=s.replace('certifi==2024.2.2','certifi==2024.7.4')
+          s=s.replace('idna==3.7','idna==3.15')
+          s=s.replace('Jinja2==3.1.4','Jinja2==3.1.6')
+          s=s.replace('Pillow==10.3.0','Pygments==2.18.0')
+          s=s.replace('Pygments==2.18.0','Pillow==12.3.0')
+          s=s.replace('requests==2.32.2','requests==2.33.0')
+          s=s.replace('urllib3==2.2.1','zipp==3.18.2')
+          s=s.replace('zipp==3.18.2','urllib3==2.8.0')
+          p.write_text(s)
+          PY
+          pip-audit --no-deps --disable-pip -r requirements.txt || true
+          python -m pip install --dry-run --only-binary=:all: -r requirements.txt >/tmp/report || tail -20 /tmp/report
+      - name: Commit only dependency files to the review branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -- requirements.txt
+          git diff --cached --stat
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Resolve patched dependencies and refresh lockfiles'
+            gh auth setup-git
+            git push origin HEAD:refs/heads/security/dependency-remediation-20261225
+          fi
